@@ -4,7 +4,7 @@
 # All rights reserved.
 #
 # This software is free for non-commercial, research and evaluation use 
-# under the terms of the LICENSE.md file.
+# under the terms of the LICENSE file.
 #
 # For inquiries contact  george.drettakis@inria.fr
 #
@@ -30,11 +30,11 @@ from arguments import ModelParams, PipelineParams, OptimizationParams, ModelHidd
 from utils.timer import Timer
 from utils.extra_utils import o3d_knn, weighted_l2_loss_v2, image_sampler, calculate_distances, sample_camera
 from utils.modality_routing import compute_modality_routing
-import geoflow_softvolume_stage_v1
-import training_renderer_clock_gate_v1
-import fullscene_schedule_v1
-import pose_calibration_v34
-import pose_math_v34
+from geoflowsync.temporal import alignment
+from geoflowsync.training import renderer_clock
+from geoflowsync.training import schedule
+from geoflowsync.calibration import thermal_pose
+from geoflowsync.calibration import pose
 
 # import lpips
 from time import time
@@ -426,7 +426,7 @@ def scene_reconstruction(dataset, opt, hyper, pipe, testing_iterations, saving_i
         else:
             optimizer_phase = "joint"
         optimizer_phase_counts[optimizer_phase] += 1
-        step_scene_optimizer = fullscene_schedule_v1.should_step_scene(
+        step_scene_optimizer = schedule.should_step_scene(
             full_scene_steps, optimizer_phase)
         step_calibration_optimizers = optimizer_phase in {"joint", "calibration"}
 
@@ -601,13 +601,13 @@ def scene_reconstruction(dataset, opt, hyper, pipe, testing_iterations, saving_i
             v34_pose_views, v34_pose_batch_report = v34_pose_batch(iteration)
             if not hasattr(scene, "v34_pose_derivative_audit"):
                 scene.v34_pose_derivative_audit = (
-                    pose_calibration_v34.directional_derivative_audit(
+                    thermal_pose.directional_derivative_audit(
                         v34_pose_views[0], gaussians, pipe, hyper, background,
                         iteration, scene.cameras_extent))
                 print("V34_POSE_DERIVATIVE_AUDIT " + json.dumps(
                     scene.v34_pose_derivative_audit, sort_keys=True))
             v34_pose_loss, v34_pose_components = (
-                pose_calibration_v34.batch_pose_loss(
+                thermal_pose.batch_pose_loss(
                     v34_pose_views, gaussians, pipe, hyper, background,
                     iteration))
 
@@ -1132,7 +1132,7 @@ def scene_reconstruction(dataset, opt, hyper, pipe, testing_iterations, saving_i
                         gaussians.reset_opacity(opt.reset_opacity_ratio)
 
             # Optimizer step
-            run_optimizer_block = fullscene_schedule_v1.should_run_optimizer_block(
+            run_optimizer_block = schedule.should_run_optimizer_block(
                 iteration, opt.iterations, full_scene_steps)
             if run_optimizer_block:
                 if step_scene_optimizer:
@@ -1426,10 +1426,10 @@ def training(dataset, hyper, opt, pipe, testing_iterations, saving_iterations, c
             raise RuntimeError("Joint pose perturbation lacks both camera sides")
         pose_perturbation_report = {}
         for side, camera in by_side.items():
-            pose_math_v34.set_locked_joint_gate_perturbation_(
+            pose.set_locked_joint_gate_perturbation_(
                 camera.thermal_delta_quaternion,
                 camera.thermal_delta_translation, side, scene.cameras_extent)
-            rotation, translation_fraction = pose_math_v34.residual_sizes(
+            rotation, translation_fraction = pose.residual_sizes(
                 camera.thermal_delta_quaternion,
                 camera.thermal_delta_translation, scene.cameras_extent)
             pose_perturbation_report[side] = {
@@ -1708,7 +1708,7 @@ def training(dataset, hyper, opt, pipe, testing_iterations, saving_iterations, c
                 "GeoFlowSync-GS is the required in-process clock")
         if temporal_bootstrap is not None:
             raise RuntimeError("Internal clock learning forbids bootstrap")
-        clock_module = geoflow_softvolume_stage_v1
+        clock_module = alignment
         internal_clock_learning = clock_module.learn_in_process(
             scene, gaussians, dataset, pipe, hyper, teacher_iteration)
         if (id(scene.temporal_offset_raw)
@@ -1721,7 +1721,7 @@ def training(dataset, hyper, opt, pipe, testing_iterations, saving_iterations, c
                 != internal_clock_learning["drift_raw_object_id"]):
             raise RuntimeError("Clock stage replaced the learned drift raw")
         configure_blind_reconstruction_support(scene, internal_clock_learning)
-        training_renderer_clock_gate_v1.run(
+        renderer_clock.run(
             scene, gaussians, dataset, pipe, hyper, internal_clock_learning,
             render)
     timer.start()
@@ -1867,7 +1867,7 @@ def training(dataset, hyper, opt, pipe, testing_iterations, saving_iterations, c
                     camera.thermal_delta_quaternion.detach(), dim=0)
                 translation = camera.thermal_delta_translation.detach()
                 rotation_degrees, translation_fraction = (
-                    pose_math_v34.residual_sizes(
+                    pose.residual_sizes(
                         quaternion, translation, scene.cameras_extent))
                 pose_by_side[side] = {
                     "camera_count": len(side_cameras),

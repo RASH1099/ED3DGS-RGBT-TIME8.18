@@ -18,7 +18,7 @@ from utils.general_utils import PILtoTorch
 import torch.nn.functional as F
 from utils.graphics_utils import getWorld2View2, focal2fov, fov2focal
 from utils.pose_utils import smooth_camera_poses
-from affine_clock_v34 import normalized_time_coordinate
+from geoflowsync.calibration.clock import normalized_time_coordinate
 
 class CameraInfoDual(NamedTuple):
     uid: int

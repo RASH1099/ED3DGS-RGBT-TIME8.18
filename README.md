@@ -1,104 +1,110 @@
-# ED3DGS-RGBT-TIME8.18
+# GeoFlowSync-GS
 
-这是 Covers 单场景两阶段 RGB-T 动态 3D Gaussian 重建的可复现主方法代码。核心模块是 **GeoFlowSync-GS**：先用 RGB-only Teacher 建立连续动态几何，再从真实 Thermal 序列中学习每个场景唯一的时间偏移，最后在冻结该时钟的条件下联合优化 RGB-T Scene 与 Thermal pose。
+GeoFlowSync-GS is a research implementation for per-scene RGB–thermal dynamic 3D Gaussian reconstruction with learned temporal calibration and thermal-camera pose refinement.
 
-## 方法一句话
+The released pipeline is intentionally narrow and reproducible: it implements the validated Covers `+8`-frame stress test, preserves a full 30,000-step Gaussian/Scene optimization budget, and evaluates on a locked 256-view protocol without test-time optimization.
 
-冻结的 RGB Teacher 提供“如果时间为 `t+delta`，3D 动态结构会怎样运动”；GeoFlow 把这段 3D 运动投影到 Thermal 相机，检查它能否在 Thermal 序列内部正确搬运结构。不同 `delta` 形成可微时间代价体，通过 soft expectation 得到场景时间偏移，而不是读取真值或加载外部 bootstrap。
+## Method at a glance
 
-## 两阶段流程
+1. Train an RGB-only dynamic 3D Gaussian teacher for 30,000 steps.
+2. Select the most dynamic 30% of Gaussians using only the frozen RGB teacher.
+3. Estimate one scene-level RGB–thermal clock offset from zero with a differentiable GeoFlow cost volume.
+4. Freeze the learned clock and optimize the RGB–thermal scene and the two side-shared thermal poses for 30,000 Scene steps.
+5. Run a short validation and a locked pure-forward evaluation before reporting metrics.
 
-1. **RGB Teacher（30k）**：只训练 RGB 几何、形变与外观，不读取 Thermal，不优化 Thermal pose 或时间。
-2. **RGB-T Stage 2**：
-   - 从 Teacher 轨迹选择运动最强的 30% Gaussians，选择过程仍不读取 Thermal；
-   - 在同一 `train.py` 进程中构造 GeoFlow 时间代价体，从 `delta=0` 盲学习场景时钟；
-   - 固定学到的时钟，训练 RGB/Thermal 外观、Gaussian、形变网络与左右两组 Thermal pose；
-   - A/B 调度是 8/8，但 `scene_optimizer_every_iteration=True`，所以 Gaussian/Scene **实际更新完整 30000 次**，不是 15000 次。
+GeoFlow avoids direct RGB–thermal intensity matching. RGB teacher motion is projected into the thermal cameras and used to transport thermal observations within the thermal modality. The temporal offset is the soft expectation of the resulting cost volume; no shift label, candidate ID, or external bootstrap is passed to the estimator.
 
-更详细的数学与实现见 [METHOD.md](METHOD.md)。
+See [docs/method.md](docs/method.md) for the objective and implementation details.
 
-## 复现实验协议
-
-- 场景：Covers，per-scene optimization；
-- 随机种子：6666；
-- 合成压力测试：向 Thermal 观测注入 `+8` 个 Scene frames；
-- 时钟估计：从零开始，不接收 `+8`、候选编号、真值或外部初始化；
-- Stage 2：30k Gaussian/Scene optimizer steps；
-- Thermal pose：开启，左右相机各共享一组参数，旋转/平移学习率均为 `1e-4`；
-- 评估：固定 256 视角、`+8` 锁定 GT、pure forward、无 test-time optimization。
-
-`+8` 只用于构造训练压力测试和评估审计。时间模块本身不读取这个值。当前发布版严格对应 Covers `+8` 匹配实验，不应直接宣称跨场景或任意偏移泛化。
-
-## 环境
-
-参考验证环境：Python 3.10、PyTorch 1.13.1 + CUDA 11.6、RTX A5000 24 GB。
-
-```bash
-conda create -n ed3dgs-time818 python=3.10 -y
-conda activate ed3dgs-time818
-bash scripts/setup_env.sh
-python audit_release.py
-```
-
-如果使用已有环境，可设置：
-
-```bash
-export PYTHON=/path/to/python
-bash scripts/setup_env.sh
-```
-
-## 数据
-
-数据不随仓库发布。`DATASET` 应指向 Covers 根目录，并保持原 ED3DGS-RGBT 的目录结构与 266 个训练轨迹相机。代码会审计左右两侧各 133 帧、每侧 Scene frame 间隔为 2，以及固定 256 视角评估 support。
-
-## 一条命令运行完整流程
-
-以下命令依次执行 RGB Teacher 30k、RGB-only 动态选择、Gate64、Stage 2 30k 和正确正式评估：
-
-```bash
-export PYTHON=/path/to/python
-bash scripts/run_covers_pipeline.sh 0 /path/to/MeetingRoom/covers /path/to/work/covers_time818
-```
-
-脚本默认拒绝覆盖任何已有产物。中断后再次执行时，只会跳过已经具有完成 marker 的阶段；若存在不完整目录，请换一个新的 `WORK_ROOT` 检查原因，不要把半成品当完成结果。
-
-也可以分步运行：
-
-```bash
-bash scripts/train_rgb_teacher.sh 0 "$DATASET" "$WORK_ROOT"
-bash scripts/prepare_dynamic_selection.sh 0 "$DATASET" "$WORK_ROOT"
-bash scripts/train_main.sh 0 "$DATASET" "$WORK_ROOT" 64
-bash scripts/train_main.sh 0 "$DATASET" "$WORK_ROOT" 30000
-bash scripts/evaluate_covers.sh 0 "$DATASET" "$WORK_ROOT"
-```
-
-正式指标在：
+## Repository layout
 
 ```text
-$WORK_ROOT/evaluation/formal/results_rgb_new.json
-$WORK_ROOT/evaluation/formal/results_thermal_new.json
-$WORK_ROOT/evaluation/formal/fourarm_eval_audit_v1.json
-$WORK_ROOT/evaluation/formal/locked_gt_manifest_audit_r6.json
+assets/                 locked evaluation support
+configs/                publication configurations
+docs/                   method and reference results
+geoflowsync/
+  temporal/             GeoFlow features, flow, cost volume, clock estimation
+  calibration/          thermal pose and clock transforms
+  training/             optimization schedule and renderer-clock checks
+  evaluation/           rendering and metric computation
+  audit/                reproducibility and evaluation audits
+scripts/                setup, training, validation, and evaluation entry points
+third_party/            CUDA rasterizer, Simple-KNN, and vendored GLM headers
+tests/                  release-level unit and contract tests
+train.py                shared dynamic 3DGS trainer
 ```
 
-只有两个 audit 都为 `PASS` 且存在 `EVAL_COMPLETE`，结果才有效。
+Most tracked files under `third_party/` are GLM headers required to compile the CUDA rasterizer. Method code is isolated under `geoflowsync/`; experiment-version filenames are not used in the public tree.
 
-## 已验证参考结果
+## Installation
 
-| 模态 | PSNR | SSIM | LPIPS-VGG ↓ | LPIPS-Alex ↓ |
+Reference environment: Python 3.10, PyTorch 1.13.1, CUDA 11.6, and an RTX A5000-class GPU.
+
+```bash
+conda create -n geoflowsync python=3.10 -y
+conda activate geoflowsync
+bash scripts/setup.sh
+PYTHONDONTWRITEBYTECODE=1 python geoflowsync/audit/release.py
+```
+
+To use a specific interpreter:
+
+```bash
+export PYTHON=/path/to/python
+bash scripts/setup.sh
+```
+
+## Dataset
+
+The dataset is not redistributed. `DATASET` must point to a Covers directory using the original E-D3DGS-RGBT layout with 266 trajectory cameras. The release audits the expected left/right sequences, temporal spacing, and locked 256-view evaluation support.
+
+## Reproduce the complete pipeline
+
+```bash
+export PYTHON=/path/to/python
+bash scripts/run_covers.sh 0 /path/to/MeetingRoom/covers /path/to/output/covers_geoflowsync
+```
+
+The command runs the RGB teacher, dynamic-Gaussian selection, 64-step validation, 30,000-step main training, and formal evaluation. Existing incomplete outputs are never overwritten; use a new output directory after diagnosing an interrupted run.
+
+Individual stages are also available:
+
+```bash
+bash scripts/train_teacher.sh 0 "$DATASET" "$WORK_ROOT"
+bash scripts/select_dynamic_gaussians.sh 0 "$DATASET" "$WORK_ROOT"
+bash scripts/train_scene.sh 0 "$DATASET" "$WORK_ROOT" 64
+bash scripts/train_scene.sh 0 "$DATASET" "$WORK_ROOT" 30000
+bash scripts/evaluate.sh 0 "$DATASET" "$WORK_ROOT"
+```
+
+## Valid evaluation outputs
+
+```text
+$WORK_ROOT/evaluation/formal/metrics_rgb.json
+$WORK_ROOT/evaluation/formal/metrics_thermal.json
+$WORK_ROOT/evaluation/formal/evaluation_audit.json
+$WORK_ROOT/evaluation/formal/ground_truth_audit.json
+$WORK_ROOT/evaluation/formal/EVAL_COMPLETE
+```
+
+Metrics are reportable only when both audits pass and `EVAL_COMPLETE` exists.
+
+## Reference Covers result
+
+| Modality | PSNR ↑ | SSIM ↑ | LPIPS-VGG ↓ | LPIPS-Alex ↓ |
 |---|---:|---:|---:|---:|
 | RGB | 26.6784 | 0.8940 | 0.1176 | 0.0575 |
 | Thermal | 34.7579 | 0.9544 | 0.0869 | 0.0247 |
 
-学习到的时间偏移为 `8.1415` Scene frames。完整结果与边界见 [RESULTS.md](RESULTS.md)。
+The learned temporal offset is `8.1415` Scene frames. See [docs/results.md](docs/results.md) for protocol boundaries and comparisons.
 
-## 重要边界
+## Scope
 
-- 这是两阶段端到端**流水线**，不是 RGB/Thermal 重建 loss 直接反传到时间标量的单阶段联合训练。
-- 时间偏移确实由数据目标学习得到，但目标是冻结 Teacher 的 GeoFlow transport cost volume。
-- Stage 2 固定时间、继续优化 Scene 与 Thermal pose，避免外观和形变吞掉时间误差。
-- 发布结果只支持 Covers 单场景结论；跨场景证据和真实未知偏移仍需单独实验。
+- The release supports per-scene optimization, not cross-scene generalization.
+- The published evidence is for Covers with a synthetic `+8`-frame perturbation.
+- Temporal calibration is learned from a frozen-teacher GeoFlow objective, then frozen during final reconstruction.
+- Formal evaluation is pure forward and never performs pose, field-of-view, or temporal test-time optimization.
 
 ## License
 
-见 [LICENSE.md](LICENSE.md)。CUDA rasterizer 与上游 ED3DGS/3DGS 组件保留其原始许可约束。
+This repository follows the non-commercial research license in [LICENSE](LICENSE). Third-party components retain their original licenses and attribution requirements.
