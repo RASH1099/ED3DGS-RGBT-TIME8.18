@@ -1,0 +1,32 @@
+name: release-checks
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  static-release-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Parse Python sources
+        run: |
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+
+          files = [
+              path for path in Path(".").rglob("*.py")
+              if "third_party" not in path.parts
+          ]
+          for path in files:
+              ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+          print(f"Parsed {len(files)} Python files")
+          PY
+      - name: Audit release layout
+        run: python geoflowsync/audit/release.py
+      - name: Test release contract
+        run: python tests/test_release.py

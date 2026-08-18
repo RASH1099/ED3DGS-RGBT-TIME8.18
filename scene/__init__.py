@@ -4,7 +4,7 @@
 # All rights reserved.
 #
 # This software is free for non-commercial, research and evaluation use 
-# under the terms of the LICENSE.md file.
+# under the terms of the LICENSE file.
 #
 # For inquiries contact  george.drettakis@inria.fr
 #
@@ -22,7 +22,7 @@ from PIL import Image
 from utils.camera_utils import camera_to_JSON, cameraList_from_camInfosv2, cameraList_from_camInfosHyper
 from utils.graphics_utils import recordpointshelper
 import torch
-from pose_math_v34 import project_pose_
+from geoflowsync.calibration.pose import project_pose_
 import torch.nn.functional as F
 
 
